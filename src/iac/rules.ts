@@ -1,4 +1,4 @@
-import { array, object, terraformJsonencodeValue, type Path, type Resource } from "./parse.js";
+import { array, object, terraformJsonencodeValue, type Path, type Resource, principalAllowsAnyone, sourceAddressAllowsEveryone } from "./parse.js";
 import type { Finding, FindingSeverity } from "../review.js";
 import { externalHttp, literalCredential } from "../review.js";
 
@@ -597,6 +597,7 @@ export function resourceFindings(
     if (format === "iam") {
       check("IAM001", resource.value.wildcard === true, ["Action"]);
       check("NET001", resource.value.openSourceIp === true, ["Condition"]);
+      check("IAM002", resource.value.anyPrincipal === true, ["Principal"]);
       continue;
     }
     if (format === "package") {
@@ -1280,7 +1281,7 @@ function checkCompose(resource: Resource, check: Check): void {
   );
   check(
     "K8S008",
-    service.mem_limit == null &&
+    (service.mem_limit == null || /^0+[bkmg]?b?$/i.test(String(service.mem_limit))) &&
       limits.memory == null &&
       service.mem_reservation == null,
     ["mem_limit"],
@@ -1292,14 +1293,6 @@ function statementEffectAllows(body: Record<string, unknown>): boolean {
   const effect = body.Effect ?? body.effect;
   if (effect == null || String(effect).trim() === "") return true;
   return String(effect).trim().toLowerCase() === "allow";
-}
-
-function principalAllowsAnyone(value: unknown): boolean {
-  if (typeof value === "string") return value.trim() === "*";
-  if (Array.isArray(value)) return value.some((item) => principalAllowsAnyone(item));
-  if (value && typeof value === "object")
-    return Object.values(value).some((item) => principalAllowsAnyone(item));
-  return false;
 }
 
 function actionIncludesWildcard(value: unknown): boolean {
@@ -1318,6 +1311,7 @@ function checkInlinePolicy(document: unknown, check: Check, path: Path): void {
       actionIncludesWildcard(body.Action ?? body.action ?? body.Actions ?? body.actions),
       path,
     );
+    check("NET001", sourceAddressAllowsEveryone(body), path);
     const principal = body.Principal ?? body.principal ?? body.Principals ?? body.principals;
     if (principal !== undefined) check("IAM002", principalAllowsAnyone(principal), path);
   }
@@ -1363,6 +1357,9 @@ function checkCloud(
     }
     if (/^(?:Action|actions)$/.test(key) && statementEffectAllows(parent)) {
       check("IAM001", actionIncludesWildcard(child), [...prefix, ...at]);
+    }
+    if (key === "Condition") {
+      check("NET001", sourceAddressAllowsEveryone(parent), [...prefix, ...at]);
     }
     if (/^(?:Principal|principals)$/.test(key) && statementEffectAllows(parent)) {
       check("IAM002", principalAllowsAnyone(child), [...prefix, ...at]);
