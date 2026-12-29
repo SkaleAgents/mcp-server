@@ -21,7 +21,7 @@ inputs:
     default: ${{ github.token }}
   version:
     description: "@skaleagents/swarm version to run."
-    default: "0.12.2"
+    default: "0.12.3"
 runs:
   using: composite
   steps:
