@@ -2615,3 +2615,44 @@ describe("block comment masking", () => {
     assert.ok(performance.now() - started < 500, "unclosed /* input must not be quadratic");
   });
 });
+
+describe("rule gaps found against the public check examples", () => {
+  const ids = (content: string) => scanIac(content).findings.map((f) => f.ruleId);
+  const document = (statement: string) =>
+    `data "aws_iam_policy_document" "p" {\n  statement {\n${statement}\n  }\n}\n`;
+
+  it("reads Terraform IAM policy documents", () => {
+    assert.ok(ids(document('actions = ["*"]')).includes("IAM001"));
+    assert.ok(ids(document('actions = [\n "s3:*",\n ]')).includes("IAM001"));
+    assert.ok(!ids(document('effect = "Deny"\nactions = ["*"]')).includes("IAM001"));
+    assert.ok(!ids(document('actions = ["s3:GetObject"]')).includes("IAM001"));
+    const trust = document('actions = ["sts:AssumeRole"]\nprincipals {\n type = "AWS"\n identifiers = ["*"]\n }');
+    assert.ok(ids(trust).includes("IAM002"));
+  });
+
+  it("flags a public principal in an IAM JSON policy, but not on Deny", () => {
+    const policy = (Effect: string) =>
+      JSON.stringify({ Version: "2012-10-17", Statement: [{ Effect, Principal: "*", Action: "sts:AssumeRole" }] });
+    assert.deepEqual(ids(policy("Allow")), ["IAM002"]);
+    assert.deepEqual(ids(policy("Deny")), []);
+  });
+
+  it("flags an open source address condition in CloudFormation", () => {
+    const template = (address: string) =>
+      `AWSTemplateFormatVersion: "2010-09-09"\nResources:\n  P:\n    Type: AWS::IAM::ManagedPolicy\n    Properties:\n      PolicyDocument:\n        Statement:\n          - Effect: Allow\n            Action: s3:GetObject\n            Resource: "*"\n            Condition:\n              IpAddress:\n                aws:SourceIp: ${address}\n`;
+    assert.ok(ids(template("0.0.0.0/0")).includes("NET001"));
+    assert.ok(!ids(template("10.0.0.0/8")).includes("NET001"));
+  });
+
+  it("treats a Compose memory limit of 0 as missing", () => {
+    const compose = (limit: string) => `services:\n  a:\n    image: a:1\n    mem_limit: ${limit}\n`;
+    assert.ok(ids(compose("0")).includes("K8S008"));
+    assert.ok(!ids(compose("256m")).includes("K8S008"));
+  });
+
+  it("flags a pipeline that echoes a prefixed secret variable", () => {
+    const job = (line: string) => `build:\n  image: node:24\n  script:\n    - ${line}\n`;
+    assert.ok(ids(job("echo $API_TOKEN")).includes("PIPE002"));
+    assert.ok(!ids(job("echo $TOKEN_URL")).includes("PIPE002"));
+  });
+});

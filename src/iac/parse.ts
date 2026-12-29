@@ -341,6 +341,26 @@ export function parseIac(
         });
       }
     }
+    // IAM policy documents are data blocks, so they are not in the resource list above.
+    for (const [name, blocks] of Object.entries(
+      object(object(object(data).data).aws_iam_policy_document),
+    )) {
+      const declaration = new RegExp(
+        `\\bdata\\s+"aws_iam_policy_document"\\s+"${escapeRegex(name)}"`,
+      ).exec(searchable);
+      const offset = declaration?.index ?? 0;
+      const before = content.slice(0, offset);
+      resources.push({
+        id: `data.aws_iam_policy_document.${name}`,
+        type: "aws_iam_policy_document",
+        value: object(array(blocks)[0]),
+        locate: (path = []) => ({
+          line: before.split("\n").length,
+          column: offset - before.lastIndexOf("\n"),
+          path: ["data", "aws_iam_policy_document", name, ...path].join("."),
+        }),
+      });
+    }
     for (const [name, blocks] of Object.entries(object(object(data).module))) {
       const declaration = new RegExp(
         `\\bmodule\\s+"${escapeRegex(name)}"`,
@@ -1038,7 +1058,7 @@ function pipelinePrintsSecret(script: string): boolean {
   return script.split(/\n/).some((line) => {
     const code = line.replace(/(^|\s)#.*$/, "").trim();
     if (!/\b(?:echo|printf|print)\b/i.test(code)) return false;
-    return /CI_JOB_TOKEN|secrets\.|\$\(secret|(?:^|[^A-Za-z0-9_])(?:password|passwd|api_key|apikey|auth_token|access_key|private_key|token)(?:[^A-Za-z0-9_]|$)/i.test(
+    return /CI_JOB_TOKEN|secrets\.|\$\(secret|(?:^|[^A-Za-z0-9])(?:password|passwd|api_key|apikey|auth_token|access_key|private_key|token)(?:[^A-Za-z0-9_]|$)/i.test(
       code,
     );
   });
@@ -2215,7 +2235,7 @@ function conditionValueIsOpen(value: unknown): boolean {
   return false;
 }
 
-function sourceAddressAllowsEveryone(body: Record<string, unknown>): boolean {
+export function sourceAddressAllowsEveryone(body: Record<string, unknown>): boolean {
   if (!effectAllows(body)) return false;
   const condition = object(body.Condition ?? body.condition);
   let ipAddress: unknown;
@@ -2227,6 +2247,14 @@ function sourceAddressAllowsEveryone(body: Record<string, unknown>): boolean {
   }
   if (!ipAddress || typeof ipAddress !== "object" || Array.isArray(ipAddress)) return false;
   return Object.values(object(ipAddress)).some((value) => conditionValueIsOpen(value));
+}
+
+export function principalAllowsAnyone(value: unknown): boolean {
+  if (typeof value === "string") return value.trim() === "*";
+  if (Array.isArray(value)) return value.some((item) => principalAllowsAnyone(item));
+  if (value && typeof value === "object")
+    return Object.values(value).some((item) => principalAllowsAnyone(item));
+  return false;
 }
 
 function actionIsOnlyWildcard(body: Record<string, unknown>): boolean {
@@ -2381,12 +2409,14 @@ function parseIamPolicy(content: string): ParsedIac {
     const body = object(statement);
     const wildcard = effectAllows(body) && actionIsOnlyWildcard(body);
     const openSourceIp = sourceAddressAllowsEveryone(body);
-    if (!wildcard && !openSourceIp) return;
+    const anyPrincipal =
+      effectAllows(body) && principalAllowsAnyone(body.Principal ?? body.principal);
+    if (!wildcard && !openSourceIp && !anyPrincipal) return;
     const line = iamStatementLine(content, index, openSourceIp && !wildcard ? "Condition" : "Action");
     resources.push({
       id: `iam.statement.${index + 1}`,
       type: "iam:statement",
-      value: { wildcard, openSourceIp },
+      value: { wildcard, openSourceIp, anyPrincipal },
       locate: () =>
         lineLocation(
           line,
